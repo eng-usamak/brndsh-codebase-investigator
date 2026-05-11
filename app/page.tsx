@@ -1,65 +1,177 @@
-import Image from "next/image";
+"use client";
+
+import { useState } from "react";
+import { RepoInput } from "@/components/RepoInput";
+import { QuestionBox } from "@/components/QuestionBox";
+import { ResultPanels } from "@/components/ResultPanels";
+
+type IngestResponse = {
+  repo: {
+    id: string;
+    url: string;
+    owner: string;
+    name: string;
+  };
+  index: {
+    fileCount: number;
+    totalLines: number;
+  };
+};
+
+type AskResponse = {
+  answer: string;
+  audit: string;
+  citationChecks: {
+    citation: {
+      filePath: string;
+      startLine: number;
+      endLine: number;
+    };
+    isValid: boolean;
+    reason?: string;
+  }[];
+  snippets: {
+    filePath: string;
+    startLine: number;
+    endLine: number;
+    content: string;
+  }[];
+};
 
 export default function Home() {
+  const [repoUrl, setRepoUrl] = useState("https://github.com/psf/requests");
+  const [question, setQuestion] = useState(
+    "How are HTTP requests sent in this library?",
+  );
+
+  const [repoId, setRepoId] = useState<string>();
+  const [repoSummary, setRepoSummary] = useState<string>();
+  const [result, setResult] = useState<AskResponse>();
+
+  const [isIngesting, setIsIngesting] = useState(false);
+  const [isAsking, setIsAsking] = useState(false);
+  const [error, setError] = useState<string>();
+
+  async function ingestRepo() {
+    setError(undefined);
+    setResult(undefined);
+    setIsIngesting(true);
+
+    try {
+      const response = await fetch("/api/ingest", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ repoUrl }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error ?? "Failed to ingest repository.");
+      }
+
+      const ingestData = data as IngestResponse;
+
+      setRepoId(ingestData.repo.id);
+      setRepoSummary(
+        `${ingestData.repo.owner}/${ingestData.repo.name} indexed — ${ingestData.index.fileCount} files, ${ingestData.index.totalLines} lines`,
+      );
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Something went wrong.");
+    } finally {
+      setIsIngesting(false);
+    }
+  }
+
+  async function askQuestion() {
+    if (!repoId) return;
+
+    setError(undefined);
+    setIsAsking(true);
+
+    try {
+      const response = await fetch("/api/ask", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          repoId,
+          question,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error ?? "Failed to answer question.");
+      }
+
+      setResult(data as AskResponse);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Something went wrong.");
+    } finally {
+      setIsAsking(false);
+    }
+  }
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+    <main className="min-h-screen bg-zinc-50 px-5 py-8 text-zinc-900">
+      <div className="mx-auto grid max-w-6xl gap-6">
+        <header className="rounded-3xl bg-zinc-900 p-8 text-white shadow-sm">
+          <p className="text-sm font-medium text-zinc-300">
+            Codebase Investigator
           </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
+          <h1 className="mt-3 max-w-3xl text-3xl font-bold tracking-tight sm:text-5xl">
+            Ask questions about a GitHub repo and get grounded answers with an
+            audit trail.
+          </h1>
+          <p className="mt-4 max-w-2xl text-sm leading-6 text-zinc-300">
+            The system retrieves relevant code snippets, answers with citations,
+            validates cited line ranges, and runs a separate audit pass.
+          </p>
+        </header>
+
+        <div className="grid gap-5 lg:grid-cols-[420px_1fr]">
+          <div className="grid content-start gap-5">
+            <RepoInput
+              repoUrl={repoUrl}
+              isLoading={isIngesting}
+              onRepoUrlChange={setRepoUrl}
+              onIngest={ingestRepo}
             />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+
+            {repoSummary && (
+              <div className="rounded-2xl border border-green-200 bg-green-50 p-4 text-sm text-green-800">
+                {repoSummary}
+              </div>
+            )}
+
+            <QuestionBox
+              question={question}
+              repoId={repoId}
+              isLoading={isAsking}
+              onQuestionChange={setQuestion}
+              onAsk={askQuestion}
+            />
+
+            {error && (
+              <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+                {error}
+              </div>
+            )}
+          </div>
+
+          <ResultPanels
+            answer={result?.answer}
+            audit={result?.audit}
+            citationChecks={result?.citationChecks}
+            snippets={result?.snippets}
+          />
         </div>
-      </main>
-    </div>
+      </div>
+    </main>
   );
 }
