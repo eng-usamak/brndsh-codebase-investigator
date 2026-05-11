@@ -1,4 +1,13 @@
-import type { CodeFile, CodeSnippet, RepoInfo } from "@/lib/types/investigation";
+import fs from "fs/promises";
+import path from "path";
+import { AppError } from "@/lib/errors";
+import { normalizeGitHubUrl } from "@/lib/repo/clone";
+import type {
+  CodeFile,
+  CodeSnippet,
+  IngestIndexSummary,
+  RepoInfo,
+} from "@/lib/types/investigation";
 
 type IndexedRepo = {
   repo: RepoInfo;
@@ -9,9 +18,16 @@ type ScoredFile = {
   file: CodeFile;
   score: number;
   matchedTerms: string[];
+  matchedTermCount: number;
 };
 
 const repoStore = new Map<string, IndexedRepo>();
+const INDEX_ROOT = path.join(process.cwd(), "tmp", "indexed-repos");
+const MANIFEST_PATH = path.join(INDEX_ROOT, "manifest.json");
+
+type RepoManifest = {
+  byNormalizedUrl: Record<string, string>;
+};
 
 const LOW_SIGNAL_PATH_PARTS = [
   "history",
@@ -60,6 +76,25 @@ const STOP_WORDS = new Set([
   "handled",
 ]);
 
+const SHORT_SIGNAL_TERMS = new Set([
+  "db",
+  "ui",
+  "ux",
+  "id",
+  "ip",
+  "fs",
+  "io",
+  "os",
+  "ci",
+  "cd",
+  "qa",
+  "s3",
+  "sql",
+  "jwt",
+  "api",
+  "url",
+]);
+
 const CONCEPT_HINTS: Record<string, string[]> = {
   request: ["request", "send", "session", "prepare", "adapter", "http"],
   requests: ["request", "send", "session", "prepare", "adapter", "http"],
@@ -80,12 +115,102 @@ const CONCEPT_HINTS: Record<string, string[]> = {
   sessions: ["session", "client", "request", "send"],
 };
 
-export function saveIndexedRepo(repo: RepoInfo, files: CodeFile[]) {
-  repoStore.set(repo.id, { repo, files });
+async function ensureIndexRoot() {
+  await fs.mkdir(INDEX_ROOT, { recursive: true });
 }
 
-export function getIndexedRepo(repoId: string): IndexedRepo | undefined {
-  return repoStore.get(repoId);
+function getRepoSnapshotPath(repoId: string) {
+  return path.join(INDEX_ROOT, `${repoId}.json`);
+}
+
+async function readManifest(): Promise<RepoManifest> {
+  try {
+    const content = await fs.readFile(MANIFEST_PATH, "utf-8");
+    const parsed = JSON.parse(content) as RepoManifest;
+    return {
+      byNormalizedUrl: parsed.byNormalizedUrl ?? {},
+    };
+  } catch {
+    return {
+      byNormalizedUrl: {},
+    };
+  }
+}
+
+async function writeManifest(manifest: RepoManifest) {
+  await ensureIndexRoot();
+  await fs.writeFile(MANIFEST_PATH, JSON.stringify(manifest, null, 2));
+}
+
+function summarizeFiles(
+  files: CodeFile[],
+  reusedExistingIndex: boolean,
+): IngestIndexSummary {
+  return {
+    fileCount: files.length,
+    totalLines: files.reduce((sum, file) => sum + file.totalLines, 0),
+    totalBytes: files.reduce((sum, file) => sum + file.totalBytes, 0),
+    reusedExistingIndex,
+  };
+}
+
+export async function saveIndexedRepo(repo: RepoInfo, files: CodeFile[]) {
+  await ensureIndexRoot();
+  repoStore.set(repo.id, { repo, files });
+
+  const snapshotPath = getRepoSnapshotPath(repo.id);
+  await fs.writeFile(snapshotPath, JSON.stringify({ repo, files }));
+
+  const manifest = await readManifest();
+  manifest.byNormalizedUrl[repo.normalizedUrl] = repo.id;
+  await writeManifest(manifest);
+}
+
+export async function getIndexedRepo(
+  repoId: string,
+): Promise<IndexedRepo | undefined> {
+  const cached = repoStore.get(repoId);
+  if (cached) return cached;
+
+  try {
+    const content = await fs.readFile(getRepoSnapshotPath(repoId), "utf-8");
+    const parsed = JSON.parse(content) as IndexedRepo;
+    repoStore.set(repoId, parsed);
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function findIndexedRepoByUrl(
+  repoUrl: string,
+): Promise<(IndexedRepo & { index: IngestIndexSummary }) | undefined> {
+  const manifest = await readManifest();
+  const normalizedUrl = normalizeGitHubUrl(repoUrl);
+  const repoId = manifest.byNormalizedUrl[normalizedUrl];
+
+  if (!repoId) {
+    return undefined;
+  }
+
+  const indexedRepo = await getIndexedRepo(repoId);
+  if (!indexedRepo) {
+    delete manifest.byNormalizedUrl[normalizedUrl];
+    await writeManifest(manifest);
+    return undefined;
+  }
+
+  return {
+    ...indexedRepo,
+    index: summarizeFiles(indexedRepo.files, true),
+  };
+}
+
+export function getIndexSummary(
+  files: CodeFile[],
+  reusedExistingIndex = false,
+): IngestIndexSummary {
+  return summarizeFiles(files, reusedExistingIndex);
 }
 
 function normalize(value: string): string {
@@ -93,9 +218,13 @@ function normalize(value: string): string {
 }
 
 function tokenize(query: string): string[] {
-  const rawTerms = normalize(query)
-    .split(/[^a-z0-9_]+/i)
-    .filter((word) => word.length >= 3)
+  const normalizedQuery = normalize(query)
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_/\\.-]+/g, " ");
+
+  const rawTerms = normalizedQuery
+    .split(/[^a-z0-9]+/i)
+    .filter((word) => word.length >= 3 || SHORT_SIGNAL_TERMS.has(word))
     .filter((word) => !STOP_WORDS.has(word));
 
   const expandedTerms = rawTerms.flatMap((term) => [
@@ -127,6 +256,7 @@ function scoreFile(file: CodeFile, terms: string[]): ScoredFile {
   const content = normalize(file.content);
 
   let score = 0;
+  let matchedTermCount = 0;
   const matchedTerms: string[] = [];
 
   for (const term of terms) {
@@ -136,6 +266,7 @@ function scoreFile(file: CodeFile, terms: string[]): ScoredFile {
 
     if (pathMatches || fileNameMatches || contentMatches) {
       matchedTerms.push(term);
+      matchedTermCount += pathMatches + fileNameMatches + contentMatches;
     }
 
     score += fileNameMatches * 30;
@@ -143,7 +274,9 @@ function scoreFile(file: CodeFile, terms: string[]): ScoredFile {
     score += Math.min(contentMatches, 25) * 2;
   }
 
-  if (isSourceFile(file.path)) score += 20;
+  if (matchedTerms.length > 0) {
+    score += file.kind === "source" || isSourceFile(file.path) ? 20 : 5;
+  }
   if (hasPathPart(file.path, TEST_PATH_PARTS)) score -= 15;
   if (hasPathPart(file.path, LOW_SIGNAL_PATH_PARTS)) score -= 30;
 
@@ -159,7 +292,7 @@ function scoreFile(file: CodeFile, terms: string[]): ScoredFile {
     }
   }
 
-  return { file, score, matchedTerms };
+  return { file, score, matchedTerms, matchedTermCount };
 }
 
 function scoreLine(line: string, terms: string[]): number {
@@ -192,8 +325,8 @@ function getSnippetAroundBestMatch(file: CodeFile, terms: string[]): CodeSnippet
     }
   });
 
-  const start = Math.max(0, bestLineIndex - 10);
-  const end = Math.min(lines.length - 1, bestLineIndex + 16);
+  const start = Math.max(0, bestLineIndex - 12);
+  const end = Math.min(lines.length - 1, bestLineIndex + 20);
 
   return {
     filePath: file.path,
@@ -206,30 +339,41 @@ function getSnippetAroundBestMatch(file: CodeFile, terms: string[]): CodeSnippet
   };
 }
 
-export function searchCode(
+export async function searchCode(
   repoId: string,
   question: string,
-  limit = 8,
-): CodeSnippet[] {
-  const indexedRepo = getIndexedRepo(repoId);
+  limit = 6,
+): Promise<CodeSnippet[]> {
+  const indexedRepo = await getIndexedRepo(repoId);
 
   if (!indexedRepo) {
-    throw new Error("Repository not found. Please ingest it again.");
+    throw new AppError(
+      "Repository not found. Please ingest it again.",
+      404,
+      "INDEXED_REPO_NOT_FOUND",
+    );
   }
 
   const terms = tokenize(question);
 
   if (terms.length === 0) {
-    return indexedRepo.files
-      .filter((file) => isSourceFile(file.path))
-      .slice(0, limit)
-      .map((file) => getSnippetAroundBestMatch(file, []));
+    return [];
   }
 
   return indexedRepo.files
     .map((file) => scoreFile(file, terms))
-    .filter((item) => item.score > 0)
-    .sort((a, b) => b.score - a.score)
+    .filter((item) => item.matchedTerms.length > 0 && item.score > 0)
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return b.matchedTermCount - a.matchedTermCount;
+    })
     .slice(0, limit)
-    .map((item) => getSnippetAroundBestMatch(item.file, item.matchedTerms));
+    .map((item) => {
+      const snippet = getSnippetAroundBestMatch(item.file, item.matchedTerms);
+      return {
+        ...snippet,
+        score: item.score,
+        matchedTerms: item.matchedTerms,
+      };
+    });
 }

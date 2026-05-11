@@ -1,36 +1,295 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Codebase Investigator
 
-## Getting Started
+Codebase Investigator is a Next.js application that lets a user paste a public GitHub repository URL, ingest the repository locally, and ask natural-language questions about the codebase.
 
-First, run the development server:
+The app retrieves relevant code snippets, generates a grounded answer, validates citations programmatically, and runs a separate audit pass so the user can judge how trustworthy the answer is.
+
+## What the project does
+
+The application is designed around a simple workflow:
+
+1. Paste a public GitHub repository URL.
+2. Index the repository locally.
+3. Ask a question in plain English.
+4. Review:
+   - a structured answer
+   - an independent audit
+   - citation validation results
+   - retrieved evidence snippets
+
+This project focuses on grounded codebase investigation rather than general chat. The backend is built to prefer retrieved repository evidence over unsupported speculation.
+
+## Core capabilities
+
+- Public GitHub repository ingestion
+- Local persisted repository index reuse across restarts
+- Heuristic retrieval and snippet ranking
+- Structured answer generation
+- Separate audit generation
+- Programmatic citation validation
+- Deterministic trust signals and verdicts
+- Dark single-page UI for investigation workflows
+
+## Tech stack
+
+- Next.js 16
+- React 19
+- TypeScript
+- Tailwind CSS 4
+- Zod for validation
+- `simple-git` for shallow cloning repositories
+- Google Gemini for grounded answer generation
+- Groq for the secondary audit pass
+
+## How it works
+
+### High-level flow
+
+```mermaid
+flowchart TD
+  user[User] --> ingestUi[IngestQuestionUI]
+  ingestUi --> ingestRoute[POST_api_ingest]
+  ingestRoute --> cloneRepo[CloneRepository]
+  cloneRepo --> scanFiles[ReadAndFilterFiles]
+  scanFiles --> persistedIndex[PersistedIndex]
+
+  ingestUi --> askRoute[POST_api_ask]
+  askRoute --> retrieve[RetrieveRelevantSnippets]
+  retrieve --> answerModel[GenerateStructuredAnswer]
+  answerModel --> citationCheck[ValidateCitationsAndTrust]
+  citationCheck --> auditModel[GenerateAuditExplanation]
+  auditModel --> uiResults[AnswerAuditAndEvidenceUI]
+```
+
+### Backend layers
+
+- `app/api/ingest/route.ts`
+  Validates input, reuses an existing local index when possible, otherwise clones and indexes a repository.
+
+- `app/api/ask/route.ts`
+  Retrieves snippets, generates an answer, validates citations, computes deterministic trust signals, and generates the audit response.
+
+- `src/lib/repo/`
+  Handles GitHub URL normalization, repository cloning, and filesystem scanning.
+
+- `src/lib/search/indexer.ts`
+  Stores indexed repositories locally, reloads them from disk, tokenizes questions, scores files, and builds snippets.
+
+- `src/lib/ai/`
+  Contains answer-generation and audit-generation adapters for Gemini and Groq.
+
+- `src/lib/audit/`
+  Contains citation validation and deterministic trust evaluation logic.
+
+## Local setup
+
+### Prerequisites
+
+Make sure the following are available locally:
+
+- Node.js 20+ recommended
+- npm
+- Git
+- Internet access to:
+  - GitHub
+  - Google Gemini API
+  - Groq API
+
+### 1. Install dependencies
+
+```bash
+npm install
+```
+
+### 2. Configure environment variables
+
+Create a `.env.local` file in the project root:
+
+```bash
+GEMINI_API_KEY=your_gemini_api_key
+GROQ_API_KEY=your_groq_api_key
+```
+
+These values are required by `src/lib/env.ts`.
+
+### 3. Start the development server
 
 ```bash
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Then open:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+- [http://localhost:3000](http://localhost:3000)
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+If port `3000` is already in use, Next.js may automatically start on another port such as `3001`.
 
-## Learn More
+### 4. Use the app
 
-To learn more about Next.js, take a look at the following resources:
+1. Paste a public GitHub repository URL.
+2. Click `Index repo`.
+3. Enter a question.
+4. Click `Ask question`.
+5. Review the answer, audit, citation checks, and snippets.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Environment and storage behavior
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+The application stores working data locally under `tmp/`:
 
-## Deploy on Vercel
+- `tmp/repos/`
+  Temporary shallow clones of ingested GitHub repositories.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+- `tmp/indexed-repos/`
+  Persisted local index snapshots and the index manifest.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Important notes:
+
+- Repository reuse is based on normalized GitHub URL.
+- Indexed data persists across app restarts because it is written to disk.
+- Re-ingesting the same public repo can reuse the stored local index rather than recloning everything.
+
+## Scripts
+
+Available npm scripts:
+
+```bash
+npm run dev
+npm run build
+npm run start
+npm run lint
+```
+
+## API overview
+
+### `POST /api/ingest`
+
+Request:
+
+```json
+{
+  "repoUrl": "https://github.com/psf/requests"
+}
+```
+
+Behavior:
+
+- Validates the GitHub URL
+- Reuses an existing local index if available
+- Otherwise clones and indexes the repository
+- Returns repository metadata plus index summary
+
+### `POST /api/ask`
+
+Request:
+
+```json
+{
+  "repoId": "repo_id_from_ingest",
+  "question": "How are HTTP requests sent in this library?"
+}
+```
+
+Behavior:
+
+- Loads the indexed repo
+- Retrieves relevant snippets
+- Generates a structured answer
+- Validates citations
+- Computes deterministic trust signals
+- Generates an audit explanation
+- Returns answer, audit, citation checks, and snippets
+
+## Important implementation details
+
+### Retrieval
+
+The current retrieval system is heuristic, not embedding-based.
+
+It uses:
+
+- normalized token matching
+- short technical token support (`db`, `api`, `jwt`, `s3`, etc.)
+- path and filename weighting
+- low-signal file de-prioritization
+- snippet extraction around the strongest local match
+
+### Trust model
+
+Trust is determined by both deterministic checks and a second-model explanation.
+
+The backend currently evaluates:
+
+- whether snippets were retrieved
+- whether the answer includes evidence claims
+- whether citations exist
+- whether citations are valid against retrieved snippets and indexed files
+- whether the answer declares assumptions or evidence gaps
+
+The audit then explains that trust decision in a separate pass.
+
+### Structured responses
+
+The backend now returns structured answer and audit data rather than relying entirely on raw markdown strings.
+
+This makes it easier to:
+
+- present the UI more clearly
+- validate responses
+- downgrade weak or unsupported results
+- evolve the trust system safely
+
+## Current limitations
+
+- Only public GitHub repositories are supported.
+- Retrieval is heuristic and file/snippet based; it is not semantic/vector search.
+- The local persisted index is suitable for local/single-instance usage, not a production multi-tenant database-backed deployment.
+- Repositories are indexed with guardrails, so very large repositories may be rejected.
+- Full project-wide `tsc --noEmit` may include cloned third-party repos under `tmp/repos`, which can produce unrelated typecheck noise.
+
+## Recommended developer workflow
+
+For local development:
+
+1. Run `npm run dev`
+2. Use the UI to ingest a public repo
+3. Ask a few representative questions
+4. Check:
+   - answer quality
+   - audit verdicts
+   - citation checks
+   - retrieved snippet relevance
+5. Run `npm run lint`
+
+## Project structure
+
+```text
+app/
+  api/
+    ask/
+    ingest/
+  globals.css
+  layout.tsx
+  page.tsx
+
+src/
+  components/
+  lib/
+    ai/
+    audit/
+    repo/
+    search/
+    types/
+```
+
+## Future improvement ideas
+
+- Semantic retrieval or embeddings-based ranking
+- Better cross-file flow reconstruction
+- Background ingestion jobs
+- Explicit repository cleanup tools
+- Better production persistence and multi-user support
+- Richer audit presentation and confidence breakdowns
+
+## License / usage note
+
+This project clones and analyzes public GitHub repositories locally. Make sure you are comfortable with the storage and use of repository contents on your machine before using it with external repositories.
