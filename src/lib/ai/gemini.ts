@@ -5,14 +5,14 @@ import { structuredAnswerSchema } from "@/lib/ai/schemas";
 import type { Citation, CodeSnippet, InvestigationAnswer } from "@/lib/types/investigation";
 
 const genAI = new GoogleGenerativeAI(env.GEMINI_API_KEY);
-
-const model = genAI.getGenerativeModel({
-  model: "gemini-3.1-flash-lite-preview",
-  generationConfig: {
-    temperature: 0.2,
-    maxOutputTokens: 900,
-  },
-});
+const DEFAULT_GEMINI_MODELS = [
+  env.GEMINI_MODEL,
+  "gemini-2.5-flash-lite",
+  "gemini-2.5-flash",
+  "gemini-3-flash",
+  "gemini-3.1-pro",
+].filter((value, index, array): value is string => Boolean(value) && array.indexOf(value) === index);
+const MAX_RETRIES_PER_MODEL = 3;
 
 type GenerateAnswerInput = {
   question: string;
@@ -77,8 +77,8 @@ ${evidence}
 `;
 
   try {
-    const result = await model.generateContent(prompt);
-    const parsed = parseAnswerText(result.response.text());
+    const answerText = await generateAnswerText(prompt);
+    const parsed = parseAnswerText(answerText);
     const validated = structuredAnswerSchema.parse(parsed);
     const withFallbackEvidence =
       validated.evidence.length > 0
@@ -108,6 +108,39 @@ ${evidence}
       "ANSWER_GENERATION_FAILED",
     );
   }
+}
+
+async function generateAnswerText(prompt: string) {
+  let lastError: unknown;
+
+  for (const modelName of DEFAULT_GEMINI_MODELS) {
+    for (let attempt = 1; attempt <= MAX_RETRIES_PER_MODEL; attempt += 1) {
+      try {
+        const model = genAI.getGenerativeModel({
+          model: modelName,
+          generationConfig: {
+            temperature: 0.2,
+            maxOutputTokens: 900,
+          },
+        });
+
+        const result = await model.generateContent(prompt);
+        return result.response.text();
+      } catch (error) {
+        lastError = error;
+
+        if (!isRetriableGeminiError(error)) {
+          break;
+        }
+
+        if (attempt < MAX_RETRIES_PER_MODEL) {
+          await sleep(attempt * 1000);
+        }
+      }
+    }
+  }
+
+  throw lastError ?? new Error("Gemini did not return a response.");
 }
 
 function parseAnswerText(text: string) {
@@ -190,4 +223,22 @@ function buildFallbackEvidence(snippets: CodeSnippet[]) {
       ],
     };
   });
+}
+
+function isRetriableGeminiError(error: unknown) {
+  if (!(error instanceof Error)) return false;
+
+  const message = error.message.toLowerCase();
+  return (
+    message.includes("503") ||
+    message.includes("429") ||
+    message.includes("500") ||
+    message.includes("service unavailable") ||
+    message.includes("high demand") ||
+    message.includes("resource exhausted")
+  );
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }

@@ -107,9 +107,12 @@ Create a `.env.local` file in the project root:
 ```bash
 GEMINI_API_KEY=your_gemini_api_key
 GROQ_API_KEY=your_groq_api_key
+# optional: override the default stable Gemini answer model
+# GEMINI_MODEL=gemini-2.5-flash-lite
 ```
 
-These values are required by `src/lib/env.ts`.
+`GEMINI_API_KEY` and `GROQ_API_KEY` are required by `src/lib/env.ts`.
+`GEMINI_MODEL` is optional and can be used to override the default stable answer-model fallback chain.
 
 ### 3. Start the development server
 
