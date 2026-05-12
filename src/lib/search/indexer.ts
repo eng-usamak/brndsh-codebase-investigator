@@ -2,6 +2,7 @@ import fs from "fs/promises";
 import path from "path";
 import { AppError } from "@/lib/errors";
 import { normalizeGitHubUrl } from "@/lib/repo/clone";
+import { INDEX_ROOT } from "@/lib/storage";
 import type {
   CodeFile,
   CodeSnippet,
@@ -22,7 +23,6 @@ type ScoredFile = {
 };
 
 const repoStore = new Map<string, IndexedRepo>();
-const INDEX_ROOT = path.join(process.cwd(), "tmp", "indexed-repos");
 const MANIFEST_PATH = path.join(INDEX_ROOT, "manifest.json");
 
 type RepoManifest = {

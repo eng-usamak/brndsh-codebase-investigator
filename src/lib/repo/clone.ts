@@ -3,9 +3,8 @@ import fs from "fs/promises";
 import simpleGit from "simple-git";
 import { nanoid } from "nanoid";
 import { AppError } from "@/lib/errors";
+import { REPOS_ROOT } from "@/lib/storage";
 import type { RepoInfo } from "../types/investigation";
-
-const REPOS_ROOT = path.join(process.cwd(), "tmp", "repos");
 
 export function parseGitHubUrl(url: string): { owner: string; name: string } {
   const parsed = new URL(url);

@@ -134,19 +134,22 @@ If port `3000` is already in use, Next.js may automatically start on another por
 
 ## Environment and storage behavior
 
-The application stores working data locally under `tmp/`:
+The application stores working data in the operating system temp directory via `os.tmpdir()`.
 
-- `tmp/repos/`
+At runtime it creates a `codebase-investigator` folder inside the temp directory and uses:
+
+- `<os.tmpdir()>/codebase-investigator/repos/`
   Temporary shallow clones of ingested GitHub repositories.
 
-- `tmp/indexed-repos/`
-  Persisted local index snapshots and the index manifest.
+- `<os.tmpdir()>/codebase-investigator/indexed-repos/`
+  Temporary persisted index snapshots and the index manifest for the current runtime environment.
 
 Important notes:
 
 - Repository reuse is based on normalized GitHub URL.
-- Indexed data persists across app restarts because it is written to disk.
-- Re-ingesting the same public repo can reuse the stored local index rather than recloning everything.
+- This storage is suitable for temporary runtime use, including serverless environments that provide a writable temp directory.
+- It should be treated as ephemeral storage, not durable long-term persistence.
+- Re-ingesting the same public repo can reuse the stored local index while the runtime storage still exists.
 
 ## Scripts
 
@@ -244,7 +247,7 @@ This makes it easier to:
 - Retrieval is heuristic and file/snippet based; it is not semantic/vector search.
 - The local persisted index is suitable for local/single-instance usage, not a production multi-tenant database-backed deployment.
 - Repositories are indexed with guardrails, so very large repositories may be rejected.
-- Full project-wide `tsc --noEmit` may include cloned third-party repos under `tmp/repos`, which can produce unrelated typecheck noise.
+- Runtime repository storage now lives in the OS temp directory rather than the project root, which avoids production write-path issues like `/var/task/tmp`.
 
 ## Recommended developer workflow
 
