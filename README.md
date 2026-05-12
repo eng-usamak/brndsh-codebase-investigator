@@ -37,7 +37,7 @@ This project focuses on grounded codebase investigation rather than general chat
 - TypeScript
 - Tailwind CSS 4
 - Zod for validation
-- `simple-git` for shallow cloning repositories
+- GitHub archive downloads plus `tar` extraction for repository ingestion
 - Google Gemini for grounded answer generation
 - Groq for the secondary audit pass
 
@@ -89,7 +89,6 @@ Make sure the following are available locally:
 
 - Node.js 20+ recommended
 - npm
-- Git
 - Internet access to:
   - GitHub
   - Google Gemini API
@@ -150,6 +149,7 @@ Important notes:
 - This storage is suitable for temporary runtime use, including serverless environments that provide a writable temp directory.
 - It should be treated as ephemeral storage, not durable long-term persistence.
 - Re-ingesting the same public repo can reuse the stored local index while the runtime storage still exists.
+- Repository ingestion no longer depends on the `git` binary being installed in production; the app downloads GitHub repository archives directly.
 
 ## Scripts
 
